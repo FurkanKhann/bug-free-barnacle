@@ -8,6 +8,7 @@ router.post('/', authMiddleware, upload.single('media'), postController.createPo
 router.get('/nearby', authMiddleware, postController.getNearbyPosts);
 router.put('/:id/like', authMiddleware, postController.likePost);
 router.post('/:id/comment', authMiddleware, postController.commentPost);
+router.post('/:id/view', authMiddleware, postController.viewPost);
 router.delete('/:id', authMiddleware, postController.deletePost);
 
 module.exports = router;

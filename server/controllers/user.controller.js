@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const Post = require('../models/Post');
 const fs = require('fs');
 
 exports.uploadProfilePhoto = async (req, res) => {
@@ -21,6 +22,21 @@ exports.sendFriendRequest = async (req, res) => {
   try {
     const targetUserId = req.params.id;
     if (targetUserId === req.user) return res.status(400).json({ message: 'Cannot add yourself' });
+
+    const currentUser = await User.findById(req.user);
+    if (!currentUser) return res.status(404).json({ message: 'User not found' });
+
+    // If target already sent a request to local user, auto-accept it!
+    if (currentUser.friendRequests.includes(targetUserId)) {
+       currentUser.friendRequests.pull(targetUserId);
+       currentUser.friends.push(targetUserId);
+       await currentUser.save();
+       
+       const targetUserQuery = await User.findById(targetUserId);
+       targetUserQuery.friends.push(req.user);
+       await targetUserQuery.save();
+       return res.json({ message: 'Friend request accepted' });
+    }
 
     const targetUser = await User.findById(targetUserId);
     if (!targetUser) return res.status(404).json({ message: 'User not found' });
@@ -64,6 +80,27 @@ exports.acceptFriendRequest = async (req, res) => {
   }
 };
 
+exports.unfriendUser = async (req, res) => {
+  try {
+    const targetUserId = req.params.id;
+    const currentUser = await User.findById(req.user);
+    const targetUser = await User.findById(targetUserId);
+
+    if (!targetUser) return res.status(404).json({ message: 'User not found' });
+
+    if (currentUser.friends.includes(targetUserId)) {
+      currentUser.friends.pull(targetUserId);
+      targetUser.friends.pull(req.user);
+      await currentUser.save();
+      await targetUser.save();
+    }
+    
+    res.json({ message: 'Unfriended successfully' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
 exports.toggleBlockUser = async (req, res) => {
   try {
     const targetUserId = req.params.id;
@@ -95,7 +132,9 @@ exports.toggleBlockUser = async (req, res) => {
 
 exports.getCurrentUser = async (req, res) => {
     try {
-        const user = await User.findById(req.user).select('-password').populate('friendRequests', 'username profilePicture email');
+        const user = await User.findById(req.user).select('-password')
+          .populate('friendRequests', 'username profilePicture email')
+          .populate('friends', 'username profilePicture email');
         res.json(user);
     } catch(err) {
         res.status(500).json({ error: err.message });
@@ -116,5 +155,63 @@ exports.searchUsers = async (req, res) => {
     res.json(users);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+};
+
+exports.updateProfile = async (req, res) => {
+  try {
+    const { bio, username } = req.body;
+    const user = await User.findById(req.user).select('-password');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    
+    // Attempt to change username
+    if (username && username !== user.username) {
+        // Enforce uniqueness validation
+        const existingName = await User.findOne({ username });
+        if (existingName) {
+            return res.status(400).json({ message: 'Username is already taken by someone else.' });
+        }
+        user.username = username;
+    }
+
+    if (bio !== undefined) user.bio = bio;
+    await user.save();
+    
+    res.json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.getUserProfile = async (req, res) => {
+  try {
+    const targetUserId = req.params.id;
+    if (!targetUserId || targetUserId === 'undefined') {
+       return res.status(400).json({ message: 'Invalid Profile Route' });
+    }
+    const user = await User.findById(targetUserId).select('-password');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    
+    // Check if blocked
+    const currentUser = await User.findById(req.user);
+    if (currentUser && currentUser.blockedUsers.includes(targetUserId)) {
+      return res.status(403).json({ message: 'You have blocked this user' });
+    }
+    if (user.blockedUsers.includes(req.user)) {
+      return res.status(403).json({ message: 'User not found' }); // Hide that block happened optionally
+    }
+
+    const isFriend = user.friends.includes(req.user) || req.user === targetUserId;
+
+    const postsQuery = { user: targetUserId, postType: 'post' };
+    if (!isFriend) {
+      postsQuery.visibility = 'public';
+    }
+
+    const posts = await Post.find(postsQuery).sort({ createdAt: -1 });
+
+    res.json({ user, posts });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 };

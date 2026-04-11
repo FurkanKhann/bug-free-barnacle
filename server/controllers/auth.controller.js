@@ -10,9 +10,14 @@ exports.register = async (req, res) => {
       return res.status(400).json({ message: 'All fields are required' });
     }
 
-    const existingUser = await User.findOne({ $or: [{ email }, { username }] });
-    if (existingUser) {
-      return res.status(400).json({ message: 'User already exists' });
+    const existingUsername = await User.findOne({ username });
+    if (existingUsername) {
+      return res.status(400).json({ message: 'Username is already taken. No user can have the same name.' });
+    }
+
+    const existingEmail = await User.findOne({ email });
+    if (existingEmail) {
+      return res.status(400).json({ message: 'Email restricts duplicate usage. No email can be used twice.' });
     }
 
     const salt = await bcrypt.genSalt();
@@ -31,7 +36,7 @@ exports.register = async (req, res) => {
     res.status(201).json({
       token,
       user: {
-        id: savedUser._id,
+        _id: savedUser._id,
         username: savedUser.username,
         email: savedUser.email,
         bio: savedUser.bio,
@@ -39,7 +44,8 @@ exports.register = async (req, res) => {
     });
 
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Registration Error:', err);
+    res.status(500).json({ message: `Registration failed server-side: ${err.message}` });
   }
 };
 
@@ -66,7 +72,7 @@ exports.login = async (req, res) => {
     res.json({
       token,
       user: {
-        id: user._id,
+        _id: user._id,
         username: user.username,
         email: user.email,
         bio: user.bio,

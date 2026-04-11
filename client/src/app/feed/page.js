@@ -3,7 +3,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, useRef } from 'react';
 import axios from 'axios';
-import { MapPin, LogOut, PlusCircle, Navigation, Heart, MessageCircle, Image as ImageIcon, Camera, Trash2, Users, Bell, UserX, UserPlus, Globe, Lock, Search } from 'lucide-react';
+import { MapPin, LogOut, PlusCircle, Navigation, Heart, MessageCircle, Image as ImageIcon, Camera, Trash2, Users, Bell, UserX, UserPlus, Globe, Lock, Search, Eye, Clock } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { io } from 'socket.io-client';
 
@@ -15,18 +15,23 @@ export default function Feed() {
   
   const [posts, setPosts] = useState([]);
   const [location, setLocation] = useState(null);
+  const [locationName, setLocationName] = useState('Me');
   const [newPostsQueue, setNewPostsQueue] = useState([]);
   
   // Modals state
   const [isPosting, setIsPosting] = useState(false);
   const [commentingPost, setCommentingPost] = useState(null);
+  const [activeStory, setActiveStory] = useState(null);
+  const [storyCommentText, setStoryCommentText] = useState('');
   const [showProfileConfig, setShowProfileConfig] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null); // specific user menu (block/add)
   const [showRequests, setShowRequests] = useState(false);
+  const [showFriendsList, setShowFriendsList] = useState(false);
 
   // Form states
   const [caption, setCaption] = useState('');
   const [visibility, setVisibility] = useState('public');
+  const [postType, setPostType] = useState('post');
   const [mediaFile, setMediaFile] = useState(null);
   const [mediaPreview, setMediaPreview] = useState(null);
   const [commentText, setCommentText] = useState('');
@@ -52,7 +57,7 @@ export default function Feed() {
       if (post.visibility === 'friends' && post.user._id !== user?._id && !user?.friends?.includes(post.user._id) && !user?.friends?.map(f=>f._id).includes(post.user._id)) {
           return; 
       }
-      if (post.user._id === user?._id || post.user === user?._id) {
+      if (post.user._id === user?._id || post.user === user?._id || post.postType === 'story') {
          setPosts(prev => [post, ...prev]);
       } else {
          setNewPostsQueue(prev => [post, ...prev]);
@@ -71,14 +76,40 @@ export default function Feed() {
     return () => socket.disconnect();
   }, [user, commentingPost]);
 
+  // Track Views when opening comments or stories
   useEffect(() => {
-    if (navigator.geolocation) {
+    if (commentingPost) {
+      axios.post(`http://localhost:5000/api/posts/${commentingPost._id}/view`, {}, { headers: apiHeaders() }).catch(()=>{});
+    }
+  }, [commentingPost]);
+
+  useEffect(() => {
+    if (activeStory && !activeStory.views?.includes(user._id)) {
+      axios.post(`http://localhost:5000/api/posts/${activeStory._id}/view`, {}, { headers: apiHeaders() }).catch(()=>{});
+      setPosts(prev => prev.map(p => {
+        if (p._id === activeStory._id) return { ...p, views: [...(p.views || []), user._id] };
+        return p;
+      }));
+    }
+  }, [activeStory, user]);
+
+  useEffect(() => {
+    if (navigator.geolocation && !location) {
       navigator.geolocation.getCurrentPosition(
         (pos) => setLocation({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
         (err) => setLocation({ latitude: 40.7128, longitude: -74.0060 })
       );
     }
   }, []);
+
+  // Reverse Geocoding
+  useEffect(() => {
+    if (location) {
+        axios.get(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${location.latitude}&lon=${location.longitude}&zoom=10`)
+             .then(res => setLocationName(res.data.address?.city || res.data.address?.town || res.data.address?.village || res.data.name || 'Me'))
+             .catch(() => setLocationName('Me'));
+    }
+  }, [location]);
 
   useEffect(() => {
     if (location && user) fetchNearbyPosts();
@@ -117,6 +148,7 @@ export default function Feed() {
       const res = await axios.get(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchLocationUrl)}`);
       if (res.data && res.data.length > 0) {
         setLocation({ latitude: parseFloat(res.data[0].lat), longitude: parseFloat(res.data[0].lon) });
+        setLocationName(res.data[0].display_name.split(',')[0]);
         setSearchLocationUrl('');
       } else {
         alert("Location not found via Nominatim.");
@@ -135,12 +167,13 @@ export default function Feed() {
       formData.append('longitude', location.longitude);
       formData.append('latitude', location.latitude);
       formData.append('visibility', visibility);
+      formData.append('postType', postType);
       if (mediaFile) formData.append('media', mediaFile);
 
       await axios.post('http://localhost:5000/api/posts', formData, {
         headers: { ...apiHeaders(), 'Content-Type': 'multipart/form-data' }
       });
-      setIsPosting(false); setCaption(''); setMediaFile(null); setMediaPreview(null);
+      setIsPosting(false); setCaption(''); setMediaFile(null); setMediaPreview(null); setPostType('post');
     } catch (err) {}
   };
 
@@ -163,6 +196,17 @@ export default function Feed() {
     try {
       await axios.post(`http://localhost:5000/api/posts/${commentingPost._id}/comment`, { text: commentText }, { headers: apiHeaders() });
       setCommentText('');
+    } catch (err) {}
+  };
+
+  const handleStoryComment = async (e) => {
+    e.preventDefault();
+    if (!storyCommentText.trim()) return;
+    try {
+      await axios.post(`http://localhost:5000/api/posts/${activeStory._id}/comment`, { text: storyCommentText }, { headers: apiHeaders() });
+      setStoryCommentText('');
+      alert('Interaction registered!');
+      setActiveStory(null);
     } catch (err) {}
   };
 
@@ -223,11 +267,15 @@ export default function Feed() {
             <Navigation className="h-6 w-6" /> <span className="hidden md:block">Nearby Feed</span>
           </button>
           
-          <button onClick={() => setShowRequests(!showRequests)} className="flex items-center justify-between gap-4 text-slate-600 dark:text-slate-400 w-full p-3 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 mb-2 transition-colors">
+          <button onClick={() => setShowRequests(!showRequests)} className="flex items-center justify-between gap-4 text-slate-600 dark:text-slate-400 w-full p-3 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 mb-1 transition-colors">
             <div className="flex items-center gap-4">
               <Bell className="h-6 w-6" /> <span className="hidden md:block">Requests</span>
             </div>
             {user.friendRequests?.length > 0 && <span className="bg-red-500 text-white text-xs font-bold px-2 py-0.5 rounded-full">{user.friendRequests.length}</span>}
+          </button>
+
+          <button onClick={() => setShowFriendsList(!showFriendsList)} className="flex items-center gap-4 text-slate-600 dark:text-slate-400 w-full p-3 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 mb-2 transition-colors">
+            <Users className="h-6 w-6" /> <span className="hidden md:block">Friends</span>
           </button>
 
           <button onClick={() => setIsPosting(true)} className="flex items-center justify-center gap-2 mt-4 bg-blue-600 hover:bg-blue-700 text-white w-12 h-12 md:w-full md:h-12 rounded-full md:rounded-lg shadow-md transition-all">
@@ -248,7 +296,7 @@ export default function Feed() {
             )}
             <div className="hidden md:block overflow-hidden">
                <p className="font-semibold text-sm truncate">{user.username}</p>
-               <p className="text-xs text-slate-500 truncate">Settings</p>
+               <p className="text-xs text-slate-500 truncate" onClick={(e) => { e.stopPropagation(); router.push(`/profile/${user._id}`); }}>View Profile</p>
             </div>
           </div>
           <button onClick={logout} className="flex items-center gap-4 text-slate-500 hover:text-red-500 w-full p-3 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -259,10 +307,34 @@ export default function Feed() {
 
       {/* Main Content */}
       <main className="flex-1 flex justify-center relative overflow-y-auto bg-slate-50 dark:bg-slate-950">
-        <div className="max-w-xl w-full px-4 py-8 relative z-10">
-          <div className="sticky top-0 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md pb-4 pt-4 z-20 flex flex-col gap-3 border-b border-slate-200 dark:border-slate-800 mb-6">
+        <div className="max-w-xl w-full px-4 py-4 md:py-8 relative z-10">
+          
+          {/* Stories Strip First! (Insta Style) */}
+          {posts.filter(p => p.postType === 'story').length > 0 && (
+            <div className="flex gap-4 overflow-x-auto pb-4 mb-2 scrollbar-hide">
+              {posts.filter(p => p.postType === 'story').map(story => {
+                const isViewed = story.views?.includes(user._id);
+                return (
+                 <div key={story._id} className="flex flex-col items-center gap-1 cursor-pointer" onClick={() => setActiveStory(story)}>
+                   <div className={`w-16 h-16 rounded-full p-0.5 ${isViewed ? 'bg-slate-300 dark:bg-slate-700' : 'bg-gradient-to-tr from-yellow-400 to-fuchsia-600'}`}>
+                     <div className="w-full h-full bg-white dark:bg-slate-900 rounded-full p-0.5">
+                        {story.user?.profilePicture ? (
+                          <img src={`http://localhost:5000${story.user.profilePicture}`} className="w-full h-full rounded-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-full flex items-center justify-center font-bold text-lg">{story.user?.username?.charAt(0).toUpperCase()}</div>
+                        )}
+                     </div>
+                   </div>
+                   <span className="text-xs font-medium truncate w-16 text-center text-slate-600 dark:text-slate-400">{story.user?.username}</span>
+                 </div>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="sticky top-0 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md pb-4 pt-2 z-20 flex flex-col gap-3 border-b border-slate-200 dark:border-slate-800 mb-6">
             <div className="flex justify-between items-center w-full">
-              <h1 className="text-xl font-bold flex items-center gap-2">Near Me <span className="text-xs font-medium text-slate-500 border border-slate-300 dark:border-slate-700 px-2 py-1 rounded-full">10km</span></h1>
+              <h1 className="text-xl font-bold flex items-center gap-2 truncate">Near <span className="text-blue-600 dark:text-blue-400">{locationName}</span> <span className="text-xs font-medium text-slate-500 border border-slate-300 dark:border-slate-700 px-2 py-1 rounded-full shrink-0">10km</span></h1>
               
               {/* User Search Bar */}
               <div className="relative">
@@ -314,14 +386,15 @@ export default function Feed() {
             </div>
           )}
 
-          {posts.length === 0 ? (
+
+          {posts.filter(p => p.postType !== 'story').length === 0 ? (
             <div className="text-center py-20 text-slate-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
               <MapPin className="h-10 w-10 mx-auto mb-3 text-slate-300 dark:text-slate-600" />
               <p className="font-medium">No posts nearby yet.</p>
             </div>
           ) : (
             <div className="space-y-6">
-              {posts.map(post => {
+              {posts.filter(p => p.postType !== 'story').map(post => {
                 const hasLiked = post.likes.includes(user._id);
                 const isAuthor = post.user?._id === user._id;
 
@@ -376,6 +449,11 @@ export default function Feed() {
                       <button onClick={() => setCommentingPost(post)} className="flex items-center gap-2 text-slate-500 hover:text-blue-500 transition-colors font-medium text-sm">
                         <MessageCircle className="h-5 w-5" /> <span>{post.comments?.length || 0}</span>
                       </button>
+                      {isAuthor && (
+                        <div className="flex items-center gap-2 text-slate-500 ml-auto font-medium text-sm tooltip" title="Unique views from local area">
+                          <Eye className="h-5 w-5" /> <span>{post.views?.length || 0}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -396,9 +474,17 @@ export default function Feed() {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full max-w-lg rounded-2xl p-6 shadow-2xl relative animate-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-bold flex items-center gap-2">Create Post</h2>
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
-                 <button type="button" onClick={() => setVisibility('public')} className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md font-medium ${visibility === 'public' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}><Globe className="h-3 w-3" /> Public</button>
-                 <button type="button" onClick={() => setVisibility('friends')} className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md font-medium ${visibility === 'friends' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}><Users className="h-3 w-3" /> Friends</button>
+              
+              <div className="flex gap-2">
+                <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
+                   <button type="button" onClick={() => setPostType('post')} className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md font-medium ${postType === 'post' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}>Post</button>
+                   <button type="button" onClick={() => setPostType('story')} className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md font-medium ${postType === 'story' ? 'bg-gradient-to-r from-yellow-400 to-fuchsia-600 text-white shadow-sm' : 'text-slate-500'}`}><Clock className="h-3 w-3" /> Story (24h)</button>
+                </div>
+                
+                <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
+                   <button type="button" onClick={() => setVisibility('public')} className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md font-medium ${visibility === 'public' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}><Globe className="h-3 w-3" /> Public</button>
+                   <button type="button" onClick={() => setVisibility('friends')} className={`flex items-center gap-1 text-xs px-2 py-1 rounded-md font-medium ${visibility === 'friends' ? 'bg-white dark:bg-slate-700 shadow-sm' : 'text-slate-500'}`}><Users className="h-3 w-3" /> Friends</button>
+                </div>
               </div>
             </div>
 
@@ -458,11 +544,66 @@ export default function Feed() {
         </div>
       )}
 
+      {/* Story Viewer Overlay (Instagram Style) */}
+      {activeStory && (
+        <div className="fixed inset-0 bg-black z-[100] flex flex-col" onClick={() => setActiveStory(null)}>
+           
+           {/* Header / User Info */}
+           <div className="absolute top-0 left-0 w-full p-4 bg-gradient-to-b from-black/80 to-transparent flex items-center gap-3 z-10" onClick={e=>e.stopPropagation()}>
+              <div className="flex-1 flex items-center gap-3">
+                 {activeStory.user?.profilePicture ? (
+                   <img src={`http://localhost:5000${activeStory.user.profilePicture}`} className="w-10 h-10 rounded-full object-cover border-2 border-white/20" />
+                 ) : (
+                   <div className="w-10 h-10 bg-slate-800 text-white rounded-full flex items-center justify-center font-bold border-2 border-white/20">{activeStory.user?.username?.charAt(0).toUpperCase()}</div>
+                 )}
+                <div>
+                  <p className="text-white font-bold text-sm tracking-tight">{activeStory.user?.username}</p>
+                  <p className="text-white/60 text-xs">{new Date(activeStory.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} • Near {locationName}</p>
+                </div>
+              </div>
+              <button onClick={() => setActiveStory(null)} className="text-white text-2xl font-bold px-2 py-1 relative z-20">✕</button>
+           </div>
+
+           {/* Media Content */}
+           <div className="flex-1 flex items-center justify-center relative overflow-hidden">
+              {activeStory.mediaUrl ? (
+                activeStory.mediaType === 'video' ? (
+                  <video src={`http://localhost:5000${activeStory.mediaUrl}`} autoPlay controls className="max-w-full max-h-full object-contain" onClick={e=>e.stopPropagation()}/>
+                ) : (
+                  <img src={`http://localhost:5000${activeStory.mediaUrl}`} className="max-w-full max-h-full object-contain" onClick={e=>e.stopPropagation()}/>
+                )
+              ) : (
+                <div className="w-full h-full flex items-center justify-center p-8 bg-gradient-to-br from-indigo-900 to-purple-800" onClick={e=>e.stopPropagation()}>
+                   <p className="text-white text-2xl font-bold text-center leading-relaxed">{activeStory.caption}</p>
+                </div>
+              )}
+              {/* Caption overlay for media context */}
+              {activeStory.mediaUrl && activeStory.caption && (
+                <div className="absolute top-20 left-4 right-4 bg-black/60 backdrop-blur-md p-4 rounded-xl">
+                  <p className="text-white text-sm">{activeStory.caption}</p>
+                </div>
+              )}
+           </div>
+
+           {/* Bottom Interaction Bar */}
+           <form onSubmit={handleStoryComment} className="p-4 flex gap-3 pb-8" onClick={e=>e.stopPropagation()}>
+              <input 
+                type="text" 
+                placeholder="Reply to story..."
+                className="flex-1 bg-transparent border border-white/30 rounded-full px-5 py-3 text-white placeholder-white/60 focus:outline-none focus:border-white/70"
+                value={storyCommentText} onChange={e=>setStoryCommentText(e.target.value)}
+              />
+              <button disabled={!storyCommentText.trim()} className="text-white font-bold px-4 disabled:opacity-50"><MapPin className="fill-white" /></button>
+           </form>
+        </div>
+      )}
+
       {/* User Actions Popup */}
       {selectedUser && (
         <div className="fixed inset-0 bg-transparent z-50 flex items-center justify-center" onClick={() => setSelectedUser(null)}>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-xl shadow-2xl flex flex-col gap-2 min-w-[200px]" onClick={e=>e.stopPropagation()}>
              <p className="font-bold text-center border-b border-slate-100 dark:border-slate-800 pb-2 mb-2">@{selectedUser.username}</p>
+             <button onClick={() => router.push(`/profile/${selectedUser._id}`)} className="flex items-center gap-2 w-full p-2 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg text-sm font-medium"><Users className="h-4 w-4"/> View Profile</button>
              <button onClick={() => handleSendFriendRequest(selectedUser._id)} className="flex items-center gap-2 w-full p-2 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg text-sm font-medium"><UserPlus className="h-4 w-4"/> Add Friend</button>
              <button onClick={() => handleBlockUser(selectedUser._id)} className="flex items-center gap-2 w-full p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-sm font-medium"><UserX className="h-4 w-4"/> Block User</button>
           </div>
@@ -480,6 +621,31 @@ export default function Feed() {
                  <div key={req._id} className="flex justify-between items-center bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                     <span className="font-semibold text-sm">{req.username}</span>
                     <button onClick={() => handleAcceptRequest(req._id)} className="bg-blue-600 text-white px-3 py-1 text-xs rounded-md font-medium hover:bg-blue-700">Accept</button>
+                 </div>
+               ))}
+             </div>
+           </div>
+        </div>
+      )}
+
+      {/* Friends List Drawer */}
+      {showFriendsList && (
+        <div className="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4" onClick={() => setShowFriendsList(false)}>
+           <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl w-full max-w-sm max-h-[80vh] overflow-y-auto" onClick={e=>e.stopPropagation()}>
+             <h3 className="font-bold text-lg mb-4">Your Friends</h3>
+             {user.friends?.length === 0 ? <p className="text-slate-400 text-sm">You haven't added any friends yet.</p> : null}
+             <div className="space-y-3">
+               {user.friends?.map(friend => (
+                 <div key={friend._id} className="flex justify-between items-center bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center gap-3">
+                       {friend.profilePicture ? (
+                         <img src={`http://localhost:5000${friend.profilePicture}`} className="w-8 h-8 rounded-full object-cover" />
+                       ) : (
+                         <div className="w-8 h-8 bg-slate-200 dark:bg-slate-800 rounded-full flex justify-center items-center font-bold text-xs">{friend.username?.charAt(0).toUpperCase()}</div>
+                       )}
+                       <span className="font-semibold text-sm">{friend.username}</span>
+                    </div>
+                    <button onClick={() => { setShowFriendsList(false); router.push(`/profile/${friend._id}`); }} className="bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 px-3 py-1 text-xs rounded-md font-medium transition-colors">View</button>
                  </div>
                ))}
              </div>

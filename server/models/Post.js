@@ -46,7 +46,16 @@ const postSchema = new mongoose.Schema({
     type: String,
     enum: ['public', 'friends'],
     default: 'public'
-  }
+  },
+  postType: {
+    type: String,
+    enum: ['post', 'story'],
+    default: 'post'
+  },
+  views: [{
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
+  }]
 }, { timestamps: true });
 
 // Crucial: 2dsphere index for fast geospatial queries

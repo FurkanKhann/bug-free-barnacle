@@ -3,7 +3,7 @@ const User = require('../models/User');
 
 exports.createPost = async (req, res) => {
   try {
-    const { caption, longitude, latitude, visibilityRadius, visibility } = req.body;
+    const { caption, longitude, latitude, visibilityRadius, visibility, postType } = req.body;
     let mediaUrl = null;
     let mediaType = null;
 
@@ -27,6 +27,7 @@ exports.createPost = async (req, res) => {
       },
       visibilityRadius: visibilityRadius || 10000,
       visibility: visibility || 'public',
+      postType: postType || 'post',
     });
 
     const savedPost = await newPost.save();
@@ -69,6 +70,15 @@ exports.getNearbyPosts = async (req, res) => {
         { visibility: 'public' },
         { visibility: 'friends', user: { $in: currentUser.friends } },
         { user: req.user }
+      ],
+      $and: [
+        {
+          $or: [
+            { postType: 'post' },
+            { postType: 'story', createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } },
+            { postType: { $exists: false } }
+          ]
+        }
       ]
     })
     .populate('user', 'username profilePicture')
@@ -156,6 +166,23 @@ exports.deletePost = async (req, res) => {
     if (io) io.emit('post_deleted', req.params.id);
 
     res.json({ message: 'Post deleted' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+exports.viewPost = async (req, res) => {
+  try {
+    const post = await Post.findById(req.params.id);
+    if (!post) return res.status(404).json({ message: 'Post not found' });
+    
+    if (!post.views) post.views = [];
+    if (!post.views.includes(req.user)) {
+      post.views.push(req.user);
+      await post.save();
+    }
+    
+    res.json({ success: true, viewsCount: post.views.length });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
